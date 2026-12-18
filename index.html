@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>Star Sling</title>
-<meta name="claude:search" content="Star Sling is an endless top-down space game where a starfighter flown by a wide-faced, deadpan monkey slingshots from planet to planet on a tractor beam. Hold to lock onto a planet and orbit it, let go to fling onward, and chain slingshots before your power runs out and you stall. Dodge asteroids, mines, defense turrets and comets, and outrun the void leviathan that starts chasing you at 1500 m. In the spirit of classic top-down downhill skiing games.">
+<meta name="claude:search" content="Star Sling is an endless top-down space game where a starfighter flown by a wide-faced, deadpan monkey cruises down an endless field of planets. Steer like a skier, hold to switch on a planet’s gravity and bend around it, then let go to slingshot off faster. Dodge asteroids, mines, defense turrets and comets, and outrun the void leviathan that starts chasing you at 1500 m. In the spirit of classic top-down downhill skiing games.">
 <link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800&display=swap" rel="stylesheet">
 <style>
 html,body{margin:0;height:100%;background:#05060f;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
@@ -12,7 +12,7 @@ canvas{display:block;width:100vw;height:100vh;cursor:crosshair}
 </style>
 </head>
 <body>
-<canvas id="c" aria-label="Star Sling. Hold space or the mouse to lock a tractor beam onto a planet, release to fling."></canvas>
+<canvas id="c" aria-label="Star Sling. Steer with the arrows; hold space to switch on a planet’s gravity and slingshot."></canvas>
 <script>
 {
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
@@ -20,7 +20,7 @@ const TITLE = '"Lilita One","Arial Black",sans-serif', UI = '"Nunito",system-ui,
 const TAU = Math.PI * 2, PX_PER_M = 10, CHASE_AT = 1500;
 const GRAV = 820;          // a star current pushes everything "down" the screen
 const CELL = 210;          // planet grid
-const GRAB_R = 150;        // tractor beam range
+const GRAB_R = 230;        // gravity well reach
 const AIR_TIME = 1.05;     // seconds of flight before dropping to the floor
 let W = 800, VH = 600, scale = 1;
 
@@ -136,9 +136,8 @@ function thingsNear(x0, y0, x1, y1, fn) {
 let m, game, cam, parts, pops, eagles;
 function newGame() {
   eaten.clear(); parts = []; pops = []; eagles = [];
-  const L = 110;
-  m = { x: -L * 0.8, y: L * 0.6, vx: 0, vy: 0, state: 'swing', tree: { x: 0, y: 0 }, treeKey: '0,0', L,
-        z: 1, air: 0, daze: 0, cool: 0, lastKey: null, rot: 0, swept: 0, prevAng: 0, snakeBit: 0, tail: [] };
+  m = { x: -150, y: -40, vx: 0, vy: 60, state: 'air', heading: 0, pulling: null, tree: null,
+        z: 1, air: 0, daze: 0, cool: 0, lastKey: null, rot: Math.PI, swept: 0, prevAng: 0, snakeBit: 0, tail: [] };
   for (let k = 0; k < 7; k++) m.tail.push({ x: m.x, y: m.y + 12 + k * 6, px: m.x, py: m.y + 12 + k * 6 });
   m.prevAng = Math.atan2(m.y, m.x);
   game = { mode: 'title', paused: false, t: 0, time: 0, startY: 0, maxY: 0, dist: 0, bananas: 0, style: 0,
@@ -201,85 +200,83 @@ function tryGrab() {
   return true;
 }
 
+// SkiFree-style flight: the ship always cruises "downhill", arrows turn it,
+// and holding Space switches on the marked planet's gravity to bend your path.
+const THRUST = 520, DRAG = 1.25, PULL = 1.6e6, MAX_TURN = 1.45;
+function endPull() {
+  if (m.pulling && m.swept > 1.6 && game.mode === 'play') {
+    const pts = Math.round(40 * m.swept * m.swept);
+    game.style += pts; popup(m.x, m.y - 30, (m.swept > TAU * 0.9 ? 'Full orbit! +' : 'Slingshot! +') + pts, '#7df9ff'); sfx.loop();
+  }
+  if (m.pulling) { m.lastKey = m.pulling.i + ',' + m.pulling.j; m.cool = 0.35; }
+  m.pulling = null; m.swept = 0;
+}
 function step(dt, pressed) {
   const title = game.mode === 'title';
-  const hold = title || input.grab;
   const steer = title ? 0 : (input.right ? 1 : 0) - (input.left ? 1 : 0) + input.touchSteer;
   m.cool = Math.max(0, m.cool - dt);
+  if (title) { m.vx = 0; m.vy = 0; m.rot = Math.PI + Math.sin(game.t * 1.5) * 0.25; return; }
 
-  if (m.state === 'swing') {
-    const t = m.tree;
-    if (!hold) release();
-    else {
-      const dx = m.x - t.x, dy = m.y - t.y, d = Math.hypot(dx, dy) || 1;
-      let tx = -dy / d, ty = dx / d;
-      if (tx < 0) { tx = -tx; ty = -ty; }           // tangent pointing screen-right
-      m.vx += tx * steer * 520 * dt; m.vy += ty * steer * 520 * dt;
-      if (!title && input.up) m.L = Math.max(45, m.L - 160 * dt);
-      if (!title && input.down) m.L = Math.min(GRAB_R + 20, m.L + 160 * dt);
-      m.vy += GRAV * dt;
-      m.vx *= 1 - 0.12 * dt; m.vy *= 1 - 0.12 * dt;
-      m.x += m.vx * dt; m.y += m.vy * dt;
-      const nx = m.x - t.x, ny = m.y - t.y, nd = Math.hypot(nx, ny) || 1;
-      if (nd > m.L) {
-        const ux = nx / nd, uy = ny / nd;
-        m.x = t.x + ux * m.L; m.y = t.y + uy * m.L;
-        const vr = m.vx * ux + m.vy * uy; if (vr > 0) { m.vx -= ux * vr; m.vy -= uy * vr; }
+  if (m.state === 'floor') {
+    m.daze -= dt;
+    m.vx *= Math.pow(0.05, dt); m.vy *= Math.pow(0.05, dt);
+    m.x += m.vx * dt; m.y += m.vy * dt;
+    m.rot += 9 * dt;
+    if (m.daze <= 0) { m.state = 'air'; m.z = 1; m.heading = 0; popup(m.x, m.y - 26, 'Systems online', '#c9d4f5'); }
+    return;
+  }
+
+  // steering: turn the heading like a skier, never past sideways
+  m.heading = clamp(m.heading + steer * 2.6 * dt, -MAX_TURN, MAX_TURN);
+  const thrust = THRUST * (input.down ? 1.35 : input.up ? 0.45 : 1);
+  m.vx += Math.sin(m.heading) * thrust * dt;
+  m.vy += Math.cos(m.heading) * thrust * dt;
+
+  // gravity well
+  if (input.grab) {
+    if (!m.pulling && m.cool <= 0) {
+      const f = findTarget();
+      if (f) {
+        if (f.t.snake) { m.snakeAt = f.t; m.snakeBit = 0.6; m.lastKey = f.t.i + ',' + f.t.j; m.cool = 0.8; crash('Turret fire!', '#ff6b7f', 1.2); return; }
+        m.pulling = f.t; m.swept = 0; m.prevAng = Math.atan2(m.y - f.t.y, m.x - f.t.x); sfx.grab();
       }
-      const ang = Math.atan2(m.y - t.y, m.x - t.x);
+    }
+  } else if (m.pulling) { endPull(); sfx.release(); }
+  if (m.pulling) {
+    const t = m.pulling, dx = t.x - m.x, dy = t.y - m.y, d = Math.hypot(dx, dy) || 1;
+    if (d > GRAB_R * 1.6) endPull();
+    else {
+      const acc = Math.min(3200, PULL / (d * d));
+      m.vx += dx / d * acc * dt; m.vy += dy / d * acc * dt;
+      const ang = Math.atan2(-dy, -dx);
       let da = ang - m.prevAng; if (da > Math.PI) da -= TAU; if (da < -Math.PI) da += TAU;
       m.swept += Math.abs(da); m.prevAng = ang;
-      m.rot = Math.atan2(t.y - m.y, t.x - m.x) + Math.PI / 2; // head toward the tree
-    }
-  } else if (m.state === 'air') {
-    m.air += dt;
-    m.z = Math.max(0, 1 - m.air / AIR_TIME);
-    m.vy += GRAV * 0.8 * dt;
-    m.vx += steer * 380 * dt;
-    m.vx *= 1 - 0.25 * dt; m.vy *= 1 - 0.25 * dt;
-    m.x += m.vx * dt; m.y += m.vy * dt;
-    const tr = Math.atan2(m.vy, m.vx) + Math.PI / 2;
-    let dr = tr - m.rot; dr = Math.atan2(Math.sin(dr), Math.cos(dr)); m.rot += dr * Math.min(1, 8 * dt);
-    if (hold && !title && tryGrab()) {}
-    else if (m.state === 'air' && m.z <= 0) {
-      m.state = 'floor'; m.daze = 0.9; m.vx *= 0.2; m.vy *= 0.2;
-      popup(m.x, m.y - 28, 'Stalled!', '#ffd34d'); sfx.thud(); game.shake = 0.2;
-      burst(m.x, m.y, 8, '#9aa0b5', 150, 3);
-    }
-  } else if (m.state === 'floor') {
-    if (m.daze > 0) { m.daze -= dt; m.vx *= Math.pow(0.02, dt); m.vy *= Math.pow(0.02, dt); m.x += m.vx * dt; m.y += m.vy * dt; }
-    else {
-      // scamper along the floor until you climb a tree
-      const tx = steer * 200, ty = input.up ? -120 : 150;
-      m.vx += (tx - m.vx) * Math.min(1, 8 * dt); m.vy += (ty - m.vy) * Math.min(1, 8 * dt);
-      m.x += m.vx * dt; m.y += m.vy * dt;
-      m.rot = Math.atan2(m.vy, m.vx) + Math.PI / 2;
-      if ((pressed || input.grab) && m.cool <= 0) { m.lastKey = null; if (tryGrab()) m.z = 1; }
     }
   }
-  const sp = Math.hypot(m.vx, m.vy); if (sp > 1500) { m.vx *= 1500 / sp; m.vy *= 1500 / sp; }
-  if (title) return;
+  // drag pulls speed back toward cruising; less drag while a well is flinging you
+  const k = m.pulling ? DRAG * 0.25 : DRAG;
+  m.vx *= 1 - k * dt; m.vy *= 1 - k * dt;
+  const sp = Math.hypot(m.vx, m.vy); if (sp > 1400) { m.vx *= 1400 / sp; m.vy *= 1400 / sp; }
+  m.x += m.vx * dt; m.y += m.vy * dt;
+  // the nose follows where you're actually going; heading eases toward it after a slingshot
+  const velH = Math.atan2(m.vx, m.vy);
+  if (m.pulling || sp > 520) m.heading += (clamp(velH, -MAX_TURN, MAX_TURN) - m.heading) * Math.min(1, 2.5 * dt);
+  const want = Math.PI - (sp > 60 ? velH : m.heading);
+  let dr = want - m.rot; dr = Math.atan2(Math.sin(dr), Math.cos(dr)); m.rot += dr * Math.min(1, 10 * dt);
 
-  // collisions (only up in the canopy)
-  if (m.state !== 'floor') {
-    thingsNear(m.x - 60, m.y - 60, m.x + 60, m.y + 60, t => {
-      if (m.state === 'floor') return;
-      const d = Math.hypot(t.x - m.x, t.y - m.y);
-      if (t.kind === 'snag' && d < t.r + 12) crash('Asteroid!', '#ff8a5c');
-      else if (t.kind === 'hive') { const [hx, hy] = hivePos(t); if (Math.hypot(hx - m.x, hy - m.y) < 34) crash('Mine!'); }
-      else if (t.kind === 'banana' && d < 30) {
-        eaten.add(t.i + ',' + t.j); game.bananas++;
-        burst(t.x, t.y, 8, '#7df9ff', 150, 2.5, 'spark'); popup(t.x, t.y - 14, '+25', '#7df9ff'); sfx.banana();
-      }
-    });
-    for (const e of eagles) if (m.state !== 'floor' && Math.hypot(e.x - m.x, e.y - m.y) < 30) { crash('Comet!', '#ffcf9e'); break; }
-  } else if (m.daze <= 0) {
-    thingsNear(m.x - 40, m.y - 40, m.x + 40, m.y + 40, t => {
-      if (t.kind === 'banana' && Math.hypot(t.x - m.x, t.y - m.y) < 26) {
-        eaten.add(t.i + ',' + t.j); game.bananas++; popup(t.x, t.y - 14, '+25', '#7df9ff'); sfx.banana();
-      }
-    });
-  }
+  // collisions
+  thingsNear(m.x - 80, m.y - 80, m.x + 80, m.y + 80, t => {
+    if (m.state === 'floor') return;
+    const d = Math.hypot(t.x - m.x, t.y - m.y);
+    if (t.kind === 'tree' && d < t.r * 0.85 + 8) { endPull(); crash('Crashed!', '#ff8a5c', 1.3); m.vx = (m.x - t.x) / d * 200; m.vy = (m.y - t.y) / d * 200; }
+    else if (t.kind === 'snag' && d < t.r + 12) { endPull(); crash('Asteroid!', '#ff8a5c'); }
+    else if (t.kind === 'hive') { const [hx, hy] = hivePos(t); if (Math.hypot(hx - m.x, hy - m.y) < 30) { endPull(); crash('Mine!'); } }
+    else if (t.kind === 'banana' && d < 30) {
+      eaten.add(t.i + ',' + t.j); game.bananas++;
+      burst(t.x, t.y, 8, '#7df9ff', 150, 2.5, 'spark'); popup(t.x, t.y - 14, '+25', '#7df9ff'); sfx.banana();
+    }
+  });
+  if (m.state !== 'floor') for (const e of eagles) if (Math.hypot(e.x - m.x, e.y - m.y) < 30) { endPull(); crash('Comet!', '#ffcf9e'); break; }
 }
 const hivePos = t => [t.x + Math.sin(game.t * 1.6 + t.i) * 26, t.y + Math.cos(game.t * 2.1 + t.j) * 22];
 
@@ -560,15 +557,17 @@ function drawWorld() {
     if (t.kind === 'tree') drawPlanet(t); else if (t.kind === 'snag') drawAsteroid(t);
     else if (t.kind === 'banana') drawCrystal(t); else drawMine(t);
   }
-  if (showShip && m.state === 'swing') {
-    // tractor beam from the planet to the ship's nose
-    const s = shipScale(), hx = m.x + Math.sin(m.rot) * 28 * s, hy = m.y - Math.cos(m.rot) * 28 * s;
-    const w = 6 + Math.sin(game.t * 20) * 2;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(90,200,255,.25)'; ctx.lineWidth = w * 2.5; ctx.beginPath(); ctx.moveTo(m.tree.x, m.tree.y); ctx.lineTo(hx, hy); ctx.stroke();
-    ctx.strokeStyle = 'rgba(150,235,255,.85)'; ctx.lineWidth = w * 0.6; ctx.stroke();
-    ctx.fillStyle = '#e6fbff';
-    for (let k = 0; k < 4; k++) { const f = (game.t * 2 + k / 4) % 1, lx = hx + (m.tree.x - hx) * f, ly = hy + (m.tree.y - hy) * f; ctx.beginPath(); ctx.arc(lx, ly, 2.2, 0, TAU); ctx.fill(); }
+  if (showShip && m.pulling) {
+    // gravity well: rings collapsing into the planet, and a faint pull line
+    const t = m.pulling, R0 = Math.hypot(m.x - t.x, m.y - t.y);
+    for (let k = 0; k < 4; k++) {
+      const f = 1 - ((game.t * 1.6 + k / 4) % 1), rr = t.r + (R0 - t.r + 20) * f;
+      ctx.strokeStyle = 'rgba(160,120,255,' + (0.5 * (1 - f) + 0.1) + ')'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(t.x, t.y, rr, 0, TAU); ctx.stroke();
+    }
+    const g = ctx.createLinearGradient(m.x, m.y, t.x, t.y);
+    g.addColorStop(0, 'rgba(190,160,255,.5)'); g.addColorStop(1, 'rgba(190,160,255,0)');
+    ctx.strokeStyle = g; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(t.x, t.y); ctx.stroke();
   }
   if (showShip && m.state === 'floor') {
     const pulse = 0.6 + Math.sin(game.t * 6) * 0.3;
@@ -578,7 +577,7 @@ function drawWorld() {
   }
   if (showShip) drawMonkey(m.x, m.y, m.rot, m.state === 'swing' ? 1 : m.state === 'air' ? m.z : 0, pose, true);
   // which planet Space will lock onto
-  if (game.mode === 'play' && m.state !== 'swing' && !(m.state === 'floor' && m.daze > 0)) {
+  if (game.mode === 'play' && !m.pulling && m.state !== 'floor') {
     const f = findTarget();
     if (f) {
       const t = f.t, bad = t.snake, col = bad ? '255,80,90' : '125,249,255', pulse = 0.65 + Math.sin(game.t * 8) * 0.3;
@@ -592,7 +591,7 @@ function drawWorld() {
         ctx.moveTo(cx + Math.cos(a + 1.57) * 6, cy + Math.sin(a + 1.57) * 6); ctx.lineTo(cx - Math.cos(a + 1.57) * 6, cy - Math.sin(a + 1.57) * 6); ctx.stroke();
       }
       ctx.textAlign = 'center'; ctx.font = '700 12px ' + UI; ctx.fillStyle = 'rgb(' + col + ')';
-      ctx.fillText(bad ? 'TURRET!' : 'LOCK', t.x, t.y - t.r - 18);
+      ctx.fillText(bad ? 'TURRET!' : 'GRAVITY', t.x, t.y - t.r - 18);
     }
   }
   for (const e of eagles) drawComet(e);
@@ -625,20 +624,17 @@ function drawHUD() {
   ctx.textAlign = 'right'; ctx.font = '30px ' + TITLE; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(10,14,34,.8)';
   ctx.strokeText(score().toLocaleString(), W - 66, 42); ctx.fillStyle = '#ffe14d'; ctx.fillText(score().toLocaleString(), W - 66, 42);
   ctx.font = '700 14px ' + UI; ctx.fillStyle = '#c9d4f5'; ctx.fillText('Best ' + best.toLocaleString(), W - 66, 62);
-  if (game.mode === 'play') {
-    const h = m.state === 'swing' ? 1 : m.state === 'air' ? m.z : 0, bw = 200, bx = W / 2 - bw / 2, by = VH - 44;
-    panel(bx - 70, by - 6, bw + 82, 30, 15, 'rgba(10,14,34,.8)');
-    ctx.textAlign = 'left'; ctx.font = '700 14px ' + UI; ctx.fillStyle = '#c9d4f5'; ctx.fillText('Power', bx - 58, by + 14);
-    panel(bx, by, bw, 18, 9, 'rgba(255,255,255,.12)');
-    ctx.fillStyle = h > 0.35 ? '#7df9ff' : '#ff6b7f'; ctx.beginPath(); ctx.roundRect(bx, by, Math.max(2, bw * h), 18, 9); ctx.fill();
+  if (game.mode === 'play' && m.pulling) {
+    ctx.textAlign = 'center'; ctx.font = '700 15px ' + UI; ctx.fillStyle = '#c9b6ff';
+    ctx.fillText('GRAVITY WELL ON — release to slingshot', W / 2, VH - 30);
   }
   if (game.mode === 'play' && m.state === 'floor') {
     // darken the edges and say it plainly
     const g = ctx.createRadialGradient(W / 2, VH / 2, Math.min(W, VH) * 0.3, W / 2, VH / 2, Math.max(W, VH) * 0.75);
     g.addColorStop(0, 'rgba(30,8,0,0)'); g.addColorStop(1, 'rgba(30,8,0,.55)');
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, VH);
-    const msg = m.daze > 0 ? 'STALLED!' : 'STALLED — drift near a planet and press Space';
-    ctx.textAlign = 'center'; ctx.font = (m.daze > 0 ? '30px ' : '20px ') + TITLE; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(20,5,0,.9)';
+    const msg = 'CRASHED — rebooting…';
+    ctx.textAlign = 'center'; ctx.font = '30px ' + TITLE; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(20,5,0,.9)';
     ctx.strokeText(msg, W / 2, VH - 62); ctx.fillStyle = '#ffb13c'; ctx.fillText(msg, W / 2, VH - 62);
   }
   const c = game.chaser;
@@ -679,9 +675,9 @@ function drawTitle() {
   const y = card(340);
   ctx.textAlign = 'center'; ctx.font = '58px ' + TITLE; ctx.fillStyle = '#ffe14d'; ctx.lineWidth = 8; ctx.strokeStyle = '#3b2410';
   ctx.strokeText('Star Sling', W / 2, y + 72); ctx.fillText('Star Sling', W / 2, y + 72);
-  ctx.font = '700 16px ' + UI; ctx.fillStyle = '#c9d4f5'; ctx.fillText('Slingshot planet to planet. Something vast hunts out here.', W / 2, y + 104);
+  ctx.font = '700 16px ' + UI; ctx.fillStyle = '#c9d4f5'; ctx.fillText('Fly downhill through space. Bend around planets. Something vast follows.', W / 2, y + 104);
   ctx.font = '700 15px ' + UI;
-  rowsAt([['Hold Space / click', 'tractor-beam the nearest planet'], ['Let go', 'fling off the swing'], ['← →', 'boost the orbit, steer in flight'], ['↑ ↓ while locked', 'reel the beam in or out'], ['Stalled?', 'drift near a planet and lock on']], y + 146, 26, '#ffe14d', '#fff');
+  rowsAt([['← →', 'steer, like carving down a slope'], ['Hold Space / click', 'switch on the marked planet’s gravity'], ['Let go', 'slingshot off with the speed you gained'], ['↓ / ↑', 'boost / brake'], ['Don’t touch', 'planets, rocks, mines, comets']], y + 146, 26, '#ffe14d', '#fff');
   ctx.textAlign = 'center'; ctx.font = '22px ' + TITLE; ctx.fillStyle = Math.sin(game.t * 5) > -0.3 ? '#7df9ff' : '#3fb7c2';
   ctx.fillText('Press Space or tap to start', W / 2, y + 306);
 }
